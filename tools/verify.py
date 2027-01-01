@@ -52,8 +52,9 @@ class Sim:
 def check(sh, levels, text):
     sim = None
     for ch in text:
-        if ch.isdigit(): lv = int(ch); sim = Sim(levels[lv-1])
-        else: sim.move(ch)
+        if ch in ''.join(str(i+1) for i in range(len(levels))): lv = int(ch); sim = Sim(levels[lv-1])
+        elif sim is None: lv = 1; sim = Sim(levels[0])
+        elif ch.lower() in 'wasd': sim.move(ch)
     got = sh.board(text); want = (sim.text(), lv, sim.won())
     assert got == want, f'不一致 {text!r}\n字型 {got}\n模擬 {want}'
     return sim.won()
@@ -89,6 +90,16 @@ def main():
     seed, secs = int(sys.argv[2]), float(sys.argv[3]); rng = random.Random(seed); t = time.time()
     if mode == 'play':
         sh = Shaper(font); solutions(sh, levels, rng, stats)
+        # Single printable keys enter level 1, except digits that select a level.
+        for n in range(32, 127):
+            ch = chr(n)
+            for later in ('', 'ddss', '?d!s', '2aw', 'wXad'):
+                check(sh, levels, ch + later); stats['cases'] += 1
+        assert len(sh.glyphs('BoxFont')) == 7 and all(g.endswith('.preview') for g in sh.glyphs('BoxFont'))
+        # New starts from randomly selected printable keys; include ignored keys.
+        for _ in range(120):
+            test_text = chr(rng.randrange(32,127)) + ''.join(rng.choice('wasdWASD!?#xyz') for _ in range(rng.randint(1,50)))
+            check(sh, levels, test_text); stats['cases'] += 1
         while time.time() - t < secs: exercise(sh, levels, rng, stats)
     else:
         while time.time() - t < secs:

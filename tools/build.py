@@ -1,7 +1,7 @@
 """產生 BoxFont.ttf。遊戲邏輯全在 GSUB（ccmp 特性），流程：
 
-  mark     標出操作字：數字鍵，以及緊接在後的 WASD；同一行有後來的數字鍵時，前面的整段作廢
-  load     數字鍵 -> 一張起始地圖（一對多替換，50 個字形）
+  mark     任意可列印 ASCII 字元開始第 1 關（數字仍可選關）；之後標記 WASD 及其他無操作的字元
+  load     起始鍵 -> 一張起始地圖（一對多替換，50 個字形）
   回合 x ROUNDS，每回合吃掉一個按鍵，就地改同一張地圖：
     absorb   地圖尾格 + 按鍵 -> 帶方向的尾格（連字）
     relay    尾格的方向沿最左欄由下往上逐列接力（反向連鎖替換，每次 7 格）
@@ -186,8 +186,20 @@ def build(levels, out, family='BoxFont'):
         # Gameplay panel text is generated separately and retains its original size.
         add(name, pixels(char_rows(ch), 0, 7), 6 * PX * 7, scale=7); cmap[c] = name
     cmap[0xA0] = cmap[32]
+    # Font pickers render the literal family name with the font itself. Keep that
+    # single preview word readable, rather than letting it start a game.
+    preview_chars = tuple(cmap[ord(c)] for c in 'BoxFont')
+    preview_map = {}
+    for c in 'BoxFont':
+        g = cmap[ord(c)]
+        if g in preview_map: continue
+        preview_map[g] = g + '.preview'
+        add(preview_map[g], pixels(char_rows(c), 0, 7), 6 * PX * 7, scale=7)
+    printable = list(dict.fromkeys(cmap.values()))
+    other = [g for g in printable if g not in OPS]
+    active_ops = list(map(act, OPS)) + ['skip.act']
     add('hidden')
-    for g in ANY + list(map(act, OPS)): add(g)
+    for g in ANY + active_ops: add(g)
 
     PANEL = 8 * SIZE + 6
     top = 8 * SIZE
@@ -248,13 +260,21 @@ def build(levels, out, family='BoxFont'):
             self.lk.SubTableCount = len(self.lk.SubTable); lookups.append(self.lk); return len(lookups) - 1
 
     # mark
-    to_act, to_hidden = single({g: act(g) for g in OPS}), single({act(g): 'hidden' for g in OPS})
+    to_act, to_hidden = single({g: act(g) for g in OPS}), single({g: 'hidden' for g in active_ops})
+    to_skip = single({g: 'skip.act' for g in other})
+    default_start = single({g: act(DIGITS[0]) for g in printable if g not in DIGITS})
+    preview_lookup = single(preview_map)
     c = Chain()
+    c.rule([preview_chars[0]], preview_lookup, after={i: [g] for i, g in enumerate(preview_chars[1:], 1)})
+    for i, g in enumerate(preview_chars[1:], 1):
+        c.rule([g], preview_lookup, before={1: [preview_map[preview_chars[i-1]]]})
     c.rule(DIGITS, to_act)
-    c.rule(flat(KEYS), to_act, {1: list(map(act, OPS))})
+    c.rule(flat(KEYS), to_act, {1: active_ops})
+    c.rule(other, to_skip, {1: active_ops})
+    c.rule([g for g in printable if g not in DIGITS], default_start)
     main = [c.done()]
     rev = ot.ReverseChainSingleSubst(); rev.Format = 1          # 由後往前：後面接著新關卡的整段作廢
-    rev.Coverage = cov(map(act, OPS)); rev.Substitute = ['hidden'] * len(OPS); rev.GlyphCount = len(OPS)
+    rev.Coverage = cov(active_ops); rev.Substitute = ['hidden'] * len(active_ops); rev.GlyphCount = len(active_ops)
     rev.BacktrackCoverage = []; rev.BacktrackGlyphCount = 0
     rev.LookAheadCoverage = [cov([*map(act, DIGITS), 'hidden'])]; rev.LookAheadGlyphCount = 1
     main.append(simple(rev, 8))
@@ -268,7 +288,10 @@ def build(levels, out, family='BoxFont'):
     to_win = single({g: 'win' for g in PLAY.values()})
     aim = {d: swap(MAN, AIM[d]) for d in DIRS}
     go = {d: swap(AIM[d], GO[d]) for d in DIRS}
-    absorb = simple(buildLigatureSubstSubtable({('play', act(g)): PLAY[d] for d in DIRS for g in KEYS[d]}))
+    absorb = simple(buildLigatureSubstSubtable({
+        **{('play', act(g)): PLAY[d] for d in DIRS for g in KEYS[d]},
+        ('play', 'skip.act'): 'play',
+    }))
     def near(ch, target, action, cells):
         """cells: {相對格數: 允許的字形}，負的在前面、正的在後面"""
         ch.rule(target, action, {-o: g for o, g in cells.items() if o < 0}, {o: g for o, g in cells.items() if o > 0})
@@ -309,8 +332,8 @@ def build(levels, out, family='BoxFont'):
     turn = [absorb, relay, aiming, cDecide.done(), cPush.done(), cEnter.done(), leave]
     # tail
     c = Chain()
-    c.rule(list(map(act, OPS)), to_hidden, {1: ['win', 'hidden']})
-    c.rule(list(map(act, OPS)), single({act(g): g for g in OPS}))
+    c.rule(active_ops, to_hidden, {1: ['win', 'hidden']})
+    c.rule(active_ops, single({**{act(g): g for g in OPS}, 'skip.act': 'hidden'}))
     tail = c.done()
 
     # place
@@ -329,9 +352,9 @@ def build(levels, out, family='BoxFont'):
     fb.setupOS2(sTypoAscender=asc, sTypoDescender=-desc, sTypoLineGap=0, usWinAscent=asc, usWinDescent=desc,
                 sxHeight=5*PX*7, sCapHeight=7*PX*7, fsType=0, fsSelection=0x40, achVendID='BOXF',
                 ulUnicodeRange1=1, ulCodePageRange1=1)
-    fb.setupNameTable(dict(familyName=family, styleName='Regular', uniqueFontIdentifier=family + ' 1.1',
-                           fullName=family, psName=family + '-Regular', version='Version 1.100',
-                           description='Sokoban that runs inside GSUB. Type 1-%d, then WASD.' % nlev))
+    fb.setupNameTable(dict(familyName=family, styleName='Regular', uniqueFontIdentifier=family + ' 1.2',
+                           fullName=family, psName=family + '-Regular', version='Version 1.200',
+                           description='Sokoban in GSUB. Type any printable key, or 1-%d to choose a level, then WASD.' % nlev))
     fb.setupPost()
     fb.font['GSUB'] = gsub_table(fb.font, lookups, main + turn * ROUNDS + [tail, place])
     fb.font['head'].created = fb.font['head'].modified = 3881692800
